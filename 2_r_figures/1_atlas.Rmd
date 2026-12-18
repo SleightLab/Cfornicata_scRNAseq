@@ -1,0 +1,536 @@
+---
+title: "Atlas figures"
+output:
+  html_document:
+    toc: true
+    code_folding: show
+    fig_retina: 1
+---
+
+```{css, echo=FALSE}
+.main-container { max-width: 1200px; }
+```
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  message = FALSE, warning = FALSE, dpi = 150, fig.align = "center",
+  fig.width = 8, fig.height = 6,
+  dev = if (requireNamespace("ragg", quietly = TRUE)) "ragg_png" else "png"
+)
+```
+
+This page draws the atlas figures. It needs two objects made by the notebook (Section 2.8):
+
+- `crefo_atlas.h5ad`: log-normalised expression, used for all the UMAPs
+- `crefo_atlas_scaled.h5ad`: scaled expression, used for the heatmap
+
+Full-resolution figures are saved in `figures/`.
+
+## Packages
+
+```{r packages}
+library(anndataR)
+library(schard)
+library(Seurat)
+library(ggplot2)
+library(shadowtext)
+
+dir.create("figures", showWarnings = FALSE)
+```
+
+## Cluster colours and names
+
+```{r clusters}
+# Cluster colours, used in the cluster UMAP and the heatmap
+cluster_colors <- c(
+  # Neuronal
+  "0"  = "#117df7", "14" = "#115ed4", "33" = "#4d54ff", "37" = "#115df7", "22" = "#113df7",
+  
+  # Muscular
+  "6"  = "#FFEE1E", "7"  = "#FFF176", "10" = "#F4E03F", "19" = "#FFEB3B", "27" = "#Fada3B",
+  
+  # Velum
+  "2"  = "#FF8C00", "8"  = "#FFA500", "13" = "#EDA100","18" = "#ffa25e",
+  
+  # Foregut
+  "3"  = "#d63648", "12" = "#e31414",
+  # Midgut/Hindgut
+  "15" = "#7B1FA2", "24" = "#9C27B0", "28" = "#BA68C8", "29" = "#AB47BC", "31" = "#CE93D8",
+  
+  # Ciliary bands
+  "1"  = "#a7bd73","20" = "#aeb85c",
+  
+  #Pigment cells
+  "16" = "#73551a", 
+  
+  # Secretory
+  "23" = "#f2b8d4", "25" = "#FFCCE5", "36" = "#fcc2e9","30" = "#ffc9f3", 
+  "38" = "#d1458b", "26" = "#c4588e", "39" = "#db6ea3",
+  
+  # Shell Field
+  "17" = "#7ae3fa", "32" = "#82d4f7",
+  
+  # Haemocytes
+  "21" = "#2ac114", 
+  
+  #Excretory
+  "35" = "#caed74",
+  
+  # Uncharacterized/Undifferentiated
+  "4"  = "gray60", "5"  = "gray60", "9"  = "gray60",
+  "11" = "gray20", "34" = "gray20", "40" = "gray20"
+)
+
+# Cluster numbers and names, in the order of the legend
+cluster_names <- c(
+  # Secretory
+  "23" = "23 - Secretory avil-1",
+  "25" = "25 - Secretory avil-2",
+  "36" = "36 - Secretory avil-4",
+  "30" = "30 - Secretory avil-3",
+  "38" = "38 - Secretory wapdc-2",
+  "26" = "26 - Secretory wapdc-1",
+  "39" = "39 - Secretory wapdc-3",
+  # Shell field
+  "17" = "17 - Shell Field-1",
+  "32" = "32 - Shell Field-2",
+  # Neuronal
+  "0"  = "0 - Neuronal-1",
+  "14" = "14 - Neuronal-2",
+  "33" = "33 - Neuronal-4",
+  "37" = "37 - Neuronal-5",
+  "22" = "22 - Neuronal-3",
+  # Muscular
+  "7"  = "7 - Muscular-2",
+  "19" = "19 - Muscular-4",
+  "27" = "27 - Muscular-5",
+  "6"  = "6 - Muscular-1",
+  "10" = "10 - Muscular-3",
+  # Velum
+  "18" = "18 - Velum-4",
+  "2"  = "2 - Velum-1",
+  "8"  = "8 - Velum-2",
+  "13" = "13 - Velum-3",
+  # Foregut
+  "3"  = "3 - Foregut-1",
+  "12" = "12 - Foregut-2",
+  # Midgut/hindgut
+  "15" = "15 - Midgut/Hindgut-1",
+  "24" = "24 - Midgut/Hindgut-2",
+  "28" = "28 - Midgut/Hindgut-3",
+  "29" = "29 - Midgut/Hindgut-4",
+  "31" = "31 - Midgut/Hindgut-5",
+  # Haemocytes
+  "21" = "21 - Haemocytes",
+  # Excretory
+  "35" = "35 - Excretory",
+  # Ciliary bands
+  "1"  = "1 - Ciliary bands-1",
+  "20" = "20 - Ciliary bands-2",
+  # Pigment cells
+  "16" = "16 - Pigment cells",
+  # Undifferentiated and uncharacterized
+  "4"  = "4 - Undifferentiated-1",
+  "5"  = "5 - Undifferentiated-2",
+  "9"  = "9 - Undifferentiated-3",
+  "11" = "11 - Uncharacterized-1",
+  "34" = "34 - Uncharacterized-2",
+  "40" = "40 - Uncharacterized-3"
+)
+```
+
+## Load the log-normalised atlas
+
+```{r load-lognorm}
+# Load the LOG-NORMALISED atlas as a Seurat object
+snhx <- read_h5ad(
+  "crefo_atlas.h5ad",
+  as = "Seurat",
+  x_mapping = "data",
+  reduction_mapping = list(
+    umap = c(key = "UMAP_", embeddings = "X_umap")
+  )
+)
+```
+
+## UMAP by library
+
+Each dot is a cell, coloured by its library (four stages, two replicates each). This checks for batch effects between replicates.
+
+```{r library-names}
+# Some versions of the object name the stages stage1-stage4 instead of
+# eorg, lorg, evel, lvel. Both are accepted.
+library_id <- as.character(snhx$sample_id)
+library_id <- sub("^stage1", "eorg", library_id)   # early organogenesis
+library_id <- sub("^stage2", "lorg", library_id)   # late organogenesis
+library_id <- sub("^stage3", "evel", library_id)   # early veliger
+library_id <- sub("^stage4", "lvel", library_id)   # late veliger
+
+# ---- HAND-PICKED COLORS (8 libraries) ----
+library_colors <- c(
+  "eorg_rep1" = "#117df7",
+  "eorg_rep2" = "#4d8ef7",
+  "lorg_rep1" = "#FF8C00",
+  "lorg_rep2" = "#FFA500",
+  "evel_rep1" = "#2ee329",
+  "evel_rep2" = "#2ac114",
+  "lvel_rep1" = "#e31414",
+  "lvel_rep2" = "#ff6060"
+)
+
+library_labels <- c(
+  "eorg_rep1" = "Early organogenesis rep1",
+  "eorg_rep2" = "Early organogenesis rep2",
+  "lorg_rep1" = "Late organogenesis rep1",
+  "lorg_rep2" = "Late organogenesis rep2",
+  "evel_rep1" = "Early veliger rep1",
+  "evel_rep2" = "Early veliger rep2",
+  "lvel_rep1" = "Late veliger rep1",
+  "lvel_rep2" = "Late veliger rep2"
+)
+
+stopifnot(all(library_id %in% names(library_colors)))
+snhx$library_id <- factor(unname(library_labels[library_id]), levels = library_labels)
+Idents(snhx) <- "library_id"
+
+# Verify
+print(table(Idents(snhx)))
+```
+
+```{r library-umap, fig.width=13.5, fig.height=10, out.width="100%"}
+# ---- PLOT ----
+library_umap <- DimPlot(
+  object = snhx,
+  reduction = "umap",
+  label = FALSE,
+  pt.size = 0.5,
+  cols = setNames(library_colors, library_labels[names(library_colors)]),
+  shuffle = TRUE
+) +
+  guides(color = guide_legend(override.aes = list(size = 5))) +
+  theme(
+    text = element_text(family = "Arial"),
+    legend.position = "right",
+    legend.text = element_text(family = "Arial", size = 16),
+    axis.line = element_blank(),
+    axis.text = element_blank(),
+    axis.ticks = element_blank(),
+    axis.title = element_blank(),
+    panel.background = element_rect(fill = "white", color = NA),
+    plot.background = element_rect(fill = "white", color = NA)
+  )
+
+ggsave("figures/atlas_by_library.png", library_umap,
+       width = 13.5, height = 10, dpi = 300)
+
+library_umap
+```
+
+## UMAP by cluster
+
+The same UMAP, coloured by Leiden cluster. The numbers on the map match the numbers in the legend.
+
+```{r cluster-centers}
+# Get UMAP coordinates
+umap_data <- Embeddings(snhx, reduction = "umap")
+Idents(snhx) <- "leiden"
+cluster_ids <- Idents(snhx)
+
+# Calculate cluster centers
+centers <- data.frame(
+  x = tapply(umap_data[,1], cluster_ids, median),
+  y = tapply(umap_data[,2], cluster_ids, median),
+  id = levels(cluster_ids)
+)
+
+# Apply offset only to specific clusters
+centers$y_adjusted <- centers$y 
+centers$y_adjusted[centers$id == "40"] <- centers$y[centers$id == "40"] + 0.7
+
+# Names for the legend
+snhx$cluster_name <- factor(unname(cluster_names[as.character(cluster_ids)]),
+                            levels = cluster_names)
+```
+
+```{r cluster-umap, fig.width=16.5, fig.height=10, out.width="100%"}
+snhx_umap <- DimPlot(
+  object = snhx,
+  reduction = "umap",
+  group.by = "cluster_name",
+  label = FALSE,
+  pt.size = 2.0,
+  cols = setNames(cluster_colors[names(cluster_names)], cluster_names)
+) +
+  shadowtext::geom_shadowtext(
+    data = centers,
+    aes(x = x, y = y_adjusted, label = id),
+    color = "black",         
+    bg.color = "white",     
+    size = 5,               
+    family = "Arial",
+    fontface = "bold",
+    bg.r = 0.2,            
+    alpha = 1,            
+    show.legend = FALSE
+  ) +
+  guides(color = guide_legend(ncol = 2, override.aes = list(size = 5))) +
+  labs(title = NULL) +
+  theme(
+    text = element_text(family = "Arial"),     
+    legend.position = "right",
+    legend.text = element_text(family = "Arial", size = 14),
+    axis.line = element_blank(),    
+    axis.text = element_blank(),   
+    axis.ticks = element_blank(),    
+    axis.title = element_blank()   
+  )
+
+# Save
+ggsave("figures/atlas_umap.png", snhx_umap,
+       width = 16.5, height = 10, dpi = 600)
+
+snhx_umap
+```
+
+## Feature UMAPs
+
+Log-normalised expression of single genes.
+
+```{r feature-genes}
+# Genes to plot: short name = gene ID. One figure is saved per gene.
+genes <- c(
+  "cf-7b2"    = "NODE-19388-g9601-i0.p1",
+  "cf-brp"    = "NODE-10096-g5039-i0.p1",
+  "cf-gscosl" = "NODE-24245-g11943-i0.p1",
+  "cf-hhex"   = "NODE-16057-g7980-i0.p1",
+  "cf-smp1"   = "NODE-103164-g9215-i1.p1",
+  "cf-spi2"   = "NODE-31949-g15596-i0.p1",
+  "cf-stnc"   = "NODE-202948-g116743-i0.p1"
+)
+```
+
+```{r feature-umaps, fig.width=6, fig.height=5, fig.show="hold", fig.align="default", out.width="49%"}
+for (name in names(genes)) {
+
+  featureplot <- FeaturePlot(
+    snhx,
+    features  = genes[[name]],
+    pt.size   = 0.05,
+    reduction = "umap"
+  )
+
+  featureplot <- featureplot +
+    labs(title = genes[[name]]) +
+    theme(
+      text = element_text(family = "Arial"),
+      plot.title = element_text(family = "Arial", face = "bold", size = 14, hjust = 0.5),
+      axis.title = element_blank(),
+      axis.text = element_blank(),
+      axis.ticks = element_blank(),
+      axis.line = element_blank(),
+      panel.grid = element_blank(),
+      panel.background = element_rect(fill = "white", color = NA),
+      plot.background = element_rect(fill = "white", color = NA),
+      legend.title = element_text(family = "Arial", size = 13),
+      legend.text = element_text(family = "Arial", size = 15),
+      legend.position = "right",
+      legend.key.height = unit(0.8, "cm"),
+      legend.key.width = unit(0.8, "cm")
+    ) +
+    scale_color_gradient(
+      name = "norm. exp.",
+      low  = "grey90",
+      high = "brown2"
+    )
+
+  ggsave(paste0("figures/fumap_", name, "_", genes[[name]], ".png"), featureplot,
+         width = 6, height = 5, units = "in", dpi = 600)
+
+  print(featureplot)
+}
+```
+
+## Marker gene heatmap
+
+This figure uses the scaled atlas. Each column is a cell, with up to 300 cells per cluster, and each row is a marker gene. The bar at the top shows the cluster colours.
+
+```{r load-scaled}
+# Remove the log-normalised atlas to free memory, then load the SCALED atlas
+rm(snhx)
+invisible(gc())
+
+snhx <- schard::h5ad2seurat("crefo_atlas_scaled.h5ad")
+
+Idents(snhx) <- "leiden"
+```
+
+Cluster order and marker genes:
+
+```{r heatmap-order}
+new_order <- c(
+  # Secretory
+  23, 25, 36, 30, 38, 26, 39,
+  # Shell Field
+  17, 32,
+  # Neuronal
+  0, 14, 33, 37, 22,
+  # Muscular
+  7, 19, 27, 6, 10,
+  # Velum
+  18, 2, 8, 13,
+  # Anterior Digestive
+  3, 12,
+  # Posterior Digestive
+  15, 24, 28, 29, 31,
+  # Haemocytes
+  21,
+  # Excretory
+  35,
+  # Ciliary bands
+  1, 20,
+  # Pigment
+  16,
+  # Uncharacterized
+  11, 34, 40, 4, 5, 9
+)
+
+Idents(snhx) <- factor(Idents(snhx), levels = new_order)
+
+marker_genes <- rev(c(
+  # secretory
+  "NODE-30887-g15099-i0.p1",   # avil
+  "NODE-118423-g60094-i0.p1",  # epydc
+  "NODE-13245-g6613-i0.p1",    # wapdc
+  "NODE-16548-g8217-i0.p1",    # nell1
+  # shell
+  "NODE-103164-g9215-i1.p1",   # cfsmp1
+  "NODE-20047-g4230-i1.p1",    # tyr3
+  "NODE-127178-g65231-i0.p1",  # cah2
+  # neuronal
+  "NODE-49017-g18484-i1.p1",  #fezf2
+  "NODE-19388-g9601-i0.p1",    # 7b2
+  "NODE-23124-g11406-i0.p1",   # syt11
+  # muscular
+  "NODE-19139-g9470-i0.p1", #tbx1b
+  "NODE-69138-g33727-i0.p1",   # mle
+  "NODE-5515-g2784-i0.p1",     # mys
+  "NODE-16460-g39-i5.p1",   # obscn
+  # foregut
+  "NODE-110683-g47519-i1.p1",  #hebp2
+  "NODE-24245-g11943-i0.p1",   # dscspol
+  "NODE-57460-g27853-i0.p1",   # fbdc
+  "NODE-18096-g4052-i4.p1", #foxa2
+  # midgut/hindgut
+  "NODE-16057-g7980-i0.p1",  #hhex
+  "NODE-117437-g59527-i0.p1",  # fris
+  "NODE-14725-g3840-i4.p1",    # rida
+  # haemocytes
+  "NODE-31949-g15596-i0.p1",  # spi2
+  "NODE-80799-g39585-i0.p1",  #a1m
+  "NODE-30672-g14997-i0.p1", #pai2
+  # excretory
+  "NODE-35975-g17558-i0.p1", #nphn
+  "NODE-71464-g34866-i0.p1", #amnls
+  #ciliary bands
+  "NODE-33167-g16200-i0.p1", #klh24
+  "NODE-2445-g1261-i0.p1",   # cf210
+  "NODE-106976-g35289-i2.p1",  # tld
+  # pigment cells
+  "NODE-120969-g61552-i0.p1",  # gch1
+  "NODE-157968-g84616-i0.p1"  # ptps
+))
+```
+
+```{r heatmap, fig.width=6, fig.height=6, out.width="70%"}
+heatmap <- DoHeatmap(
+  object = subset(snhx, downsample = 300),
+  features = marker_genes,
+  group.colors = cluster_colors,
+  slot = "data",
+  size = 4,
+  angle = 0,
+  raster = TRUE,
+  draw.lines = FALSE,
+  group.bar.height = 0.01, 
+  label = FALSE 
+) + 
+  scale_fill_gradientn(
+    colors = c("white","white", "#FFFF00", "#FF0000"),
+    values = scales::rescale(c(0, 0.25, 0.625, 1)),
+    name = "Log2FC"
+  ) +
+  scale_y_discrete(
+    labels = c(
+      #neuronal
+      "NODE-19388-g9601-i0.p1" = "cf-7b2",
+      "NODE-23124-g11406-i0.p1" = "syt11",
+      #muscular
+      "NODE-69138-g33727-i0.p1" = "mle",
+      "NODE-5515-g2784-i0.p1" = "mys",
+      "NODE-16460-g39-i5.p1" = "obscn",
+      #ciliary bands
+      "NODE-2445-g1261-i0.p1" = "cf210",
+      "NODE-106976-g35289-i2.p1" = "tld",
+      #foregut
+      "NODE-18096-g4052-i4.p1" = "foxa2",
+      "NODE-24245-g11943-i0.p1" = "cf-gscosl",
+      "NODE-57460-g27853-i0.p1" = "fbdc",
+      #midgut/hindgut
+      "NODE-117437-g59527-i0.p1" = "fris",
+      "NODE-14725-g3840-i4.p1" = "rida",
+      #epidermal
+      "NODE-30887-g15099-i0.p1" = "avil",
+      "NODE-20047-g4230-i1.p1" = "tyr3",
+      "NODE-13245-g6613-i0.p1" = "wapdc",
+      "NODE-118423-g60094-i0.p1" = "epydc",
+      "NODE-16548-g8217-i0.p1" = "nell1",
+      #haemocytes
+      "NODE-31949-g15596-i0.p1" = "cf-spi2",
+      "NODE-80799-g39585-i0.p1" = "a1m",
+      "NODE-30672-g14997-i0.p1" = "pai2",
+      #shell
+      "NODE-103164-g9215-i1.p1" = "cf-smp1",
+      "NODE-127178-g65231-i0.p1" = "cah2",
+      #excretory
+      "NODE-35975-g17558-i0.p1" = "nphn",
+      "NODE-71464-g34866-i0.p1" = "amnls",
+      #pigment cells
+      "NODE-120969-g61552-i0.p1" = "gch1",
+      "NODE-157968-g84616-i0.p1" = "ptps",
+      "NODE-110683-g47519-i1.p1" = "hebp2",
+      "NODE-51489-g25035-i0.p1" = "knhox",
+      "NODE-16057-g7980-i0.p1" = "cf-hhex",
+      "NODE-19139-g9470-i0.p1" = "tbx1b",
+      "NODE-33167-g16200-i0.p1" = "klh24",
+      "NODE-49017-g18484-i1.p1" = "fezf2"
+    )
+  ) +
+  theme(
+    legend.text = element_text(size = 13),     
+    legend.title = element_text(size = 16,   
+                                margin = margin(b = 8)), 
+    axis.text.y = element_text(size = 12, face = "italic"),
+    axis.text.x = element_blank(),
+    axis.ticks = element_blank(),
+    panel.grid = element_blank(),
+    panel.border = element_blank(),
+    strip.placement = "outside",
+    strip.background = element_blank(), 
+    strip.text = element_text(
+      size = 3, 
+      face = "bold", 
+      margin = margin(b = 1, t = 1) 
+    ),
+    legend.position = "right",
+    plot.margin = unit(c(1, 1, 1, 1), "cm")
+  ) +
+  guides(color = "none") +
+  coord_cartesian(clip = 'off')
+
+# Save without warnings
+suppressWarnings(
+  ggsave("figures/heatmap.png", heatmap, width = 6, height = 6, dpi = 600)
+)
+
+heatmap
+```

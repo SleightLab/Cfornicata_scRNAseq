@@ -1,0 +1,581 @@
+---
+title: "WGCNA: co-expression modules"
+output:
+  html_document:
+    toc: true
+    code_folding: show
+    fig_retina: 1
+---
+
+```{css, echo=FALSE}
+.main-container { max-width: 1200px; }
+```
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  message = FALSE, warning = FALSE, dpi = 150, fig.align = "center",
+  fig.width = 10, fig.height = 6,
+  dev = if (requireNamespace("ragg", quietly = TRUE)) "ragg_png" else "png"
+)
+```
+
+This page finds modules of co-expressed genes across the atlas clusters and draws the module heatmap. It needs `results/counts_per_cluster.tsv`, made by the notebook (Section 4.2), which contains the raw counts summed per cluster.
+
+The final figure is saved in `figures/`, and all tables in `wgcna_results/`.
+
+## Packages
+
+```{r packages, results="hide"}
+library(WGCNA)
+library(DESeq2)
+library(data.table)
+library(ggplot2)
+library(pheatmap)
+library(RColorBrewer)
+library(openxlsx)
+library(reshape2)
+library(scales)
+
+dir.create("figures", showWarnings = FALSE)
+dir.create("wgcna_results", showWarnings = FALSE)
+
+enableWGCNAThreads()
+```
+
+## Settings
+
+```{r settings}
+cv_threshold <- 0.8
+softPower <- 6
+minModuleSize <- 30
+deepSplit <- 2
+```
+
+## Load the counts
+
+```{r load, results="hold"}
+cat("\nLoading data...\n")
+counts <- fread('results/counts_per_cluster.tsv', header=TRUE)
+gene_names <- counts$V1
+counts$V1 <- NULL
+counts <- as.matrix(counts)
+rownames(counts) <- gene_names
+
+cat("  Pseudobulk: ", dim(counts)[1], " genes x ", dim(counts)[2], " clusters\n", sep="")
+```
+
+## Normalisation
+# Counts are normalised with DESeq2 size factors and converted to counts per million (CPM)
+
+```{r normalise}
+col_data <- data.frame(cluster = colnames(counts))
+dds <- DESeqDataSetFromMatrix(
+  countData = counts,
+  colData = col_data,
+  design = ~ 1
+)
+dds <- estimateSizeFactors(dds)
+norm_counts <- counts(dds, normalized = TRUE)
+
+cpm <- norm_counts / colSums(norm_counts) * 1e6
+rownames(cpm) <- rownames(counts)
+
+cat("  Normalized: ", dim(cpm)[1], " genes x ", dim(cpm)[2], " clusters\n", sep="")
+```
+
+## Select highly variable genes
+
+Genes are kept if their coefficient of variation across clusters is above `cv_threshold`.
+
+```{r hvg, results="hold"}
+cv <- apply(cpm, 1, function(x) sd(x) / mean(x))
+cv <- cv[complete.cases(cv)]
+
+hvg_genes <- names(cv[cv > cv_threshold])
+cat("  Genes selected: ", length(hvg_genes), " / ", nrow(cpm), "\n", sep="")
+cat("  Percentage: ", round(length(hvg_genes)/nrow(cpm)*100, 1), "%\n", sep="")
+```
+
+Scale each gene across clusters:
+
+```{r datexpr}
+# Subset to HVG
+cpm_hvg <- cpm[rownames(cpm) %in% hvg_genes, ]
+
+# Step 1: Scale genes across clusters (genes x clusters)
+scaled_data <- t(scale(t(cpm_hvg)))
+
+# Step 2: Transpose for WGCNA (clusters x genes)
+datExpr <- as.data.frame(t(scaled_data))
+
+cat("  datExpr: ", dim(datExpr)[1], " clusters x ", dim(datExpr)[2], " genes\n", sep="")
+
+# Verify orientation
+if (nrow(datExpr) > ncol(datExpr)) {
+  cat("\n  WARNING: datExpr appears transposed! Fixing...\n")
+  datExpr <- as.data.frame(t(datExpr))
+  cat("  New dimensions: ", dim(datExpr)[1], " clusters x ", dim(datExpr)[2], " genes\n", sep="")
+}
+```
+
+## Build the network
+# Genes are connected by how strongly their expression correlates across clusters (soft power = 6)
+
+```{r network, results="hide"}
+cat("\n  Parameters:\n")
+cat("    Soft power:", softPower, "\n")
+cat("    Min module size:", minModuleSize, "\n")
+cat("    Deep split:", deepSplit, "\n")
+
+# Adjacency
+cat("\n  Calculating adjacency...\n")
+adjacency <- adjacency(datExpr, power = softPower)
+
+# TOM
+cat("  Calculating TOM...\n")
+TOM <- TOMsimilarity(adjacency)
+dissTOM <- 1 - TOM
+
+# Hierarchical clustering
+cat("  Clustering genes...\n")
+geneTree <- hclust(as.dist(dissTOM), method = "average")
+```
+
+## Detect modules
+# Groups of at least 30 connected genes become modules, each named after a colour. Grey contains the genes that fit no module
+
+```{r modules, results="hold"}
+dynamicMods <- cutreeDynamic(
+  dendro = geneTree,
+  distM = dissTOM,
+  deepSplit = deepSplit,
+  pamRespectsDendro = FALSE,
+  minClusterSize = minModuleSize
+)
+
+moduleColors <- labels2colors(dynamicMods)
+names(moduleColors) <- colnames(datExpr)
+
+cat("\n  Found ", length(unique(moduleColors)), " modules\n", sep="")
+cat("\n  Module sizes:\n")
+print(table(moduleColors))
+```
+
+Gene dendrogram, with the modules as colours:
+
+```{r dendrogram, fig.width=12, fig.height=6, out.width="100%"}
+plotDendroAndColors(geneTree, moduleColors,
+                    "Dynamic Tree Cut",
+                    dendroLabels = FALSE, hang = 0.03,
+                    addGuide = TRUE, guideHang = 0.05,
+                    main = "Gene Dendrogram with Module Colors")
+```
+
+## Module eigengenes
+
+The eigengene summarises the expression of each module. The heatmap shows how similar the modules are to each other.
+
+```{r eigengenes, fig.width=16, fig.height=15, out.width="100%"}
+if (length(unique(moduleColors)) > 1) {
+  
+  MEList <- moduleEigengenes(datExpr, colors = moduleColors)
+  MEs <- MEList$eigengenes
+  
+  # Heatmap of module correlations
+  pheatmap(cor(MEs),
+           main = "Module Eigengene Correlations",
+           color = colorRampPalette(rev(brewer.pal(n = 7, name = "RdYlBu")))(100),
+           display_numbers = TRUE,
+           number_format = "%.2f",
+           fontsize_number = 8)
+  
+  # Save results
+  genes_by_module <- split(names(moduleColors), moduleColors)
+  for (module in names(genes_by_module)) {
+    write.table(genes_by_module[[module]],
+                file = paste0("wgcna_results/genes_module_", module, ".txt"),
+                row.names = FALSE, col.names = FALSE, quote = FALSE)
+  }
+  
+  module_assignments <- data.frame(
+    Gene = names(moduleColors),
+    Module = moduleColors,
+    stringsAsFactors = FALSE 
+  )
+  write.table(module_assignments, file = "wgcna_results/module_assignments.tsv",
+              sep = "\t", row.names = FALSE, quote = FALSE)
+  
+  write.csv(MEs, file = "wgcna_results/module_eigengenes.csv", row.names = TRUE)
+  
+  cat("\nResults saved in 'wgcna_results' directory\n")
+} else {
+  cat("\n  Only 1 module found.\n")
+  cat("  Try these adjustments:\n")
+  cat("    1. Lower softPower (try 4 or 5)\n")
+  cat("    2. Lower minModuleSize (try 20)\n")
+  cat("    3. Change deepSplit (try 3)\n")
+}
+```
+
+## Module sizes
+
+```{r module-sizes, results="hold", fig.width=10, fig.height=5, out.width="90%"}
+# Load what you have
+module_assignments <- read.table("wgcna_results/module_assignments.tsv", header=TRUE, sep="\t")
+module_eigengenes <- read.csv("wgcna_results/module_eigengenes.csv", row.names=1)
+
+# Count modules (excluding grey)
+module_files <- list.files("wgcna_results", pattern = "genes_module_.*\\.txt")
+modules <- gsub("genes_module_|\\.txt", "", module_files)
+modules <- modules[modules != "grey"]  # Remove grey
+cat("Number of modules (excluding grey):", length(modules), "\n")
+
+# Count total genes
+total_genes <- nrow(module_assignments)
+genes_in_modules <- sum(module_assignments$Module != "grey")
+grey_genes <- sum(module_assignments$Module == "grey")
+
+cat("Total genes:", total_genes, "\n")
+cat("Genes in modules:", genes_in_modules, "\n")
+cat("Grey genes (unassigned):", grey_genes, "\n")
+cat("Percentage in modules:", round(genes_in_modules/total_genes*100, 1), "%\n")
+
+# Create module summary
+module_summary <- as.data.frame(table(module_assignments$Module))
+colnames(module_summary) <- c("Module", "GeneCount")
+module_summary <- module_summary[order(-module_summary$GeneCount), ]
+
+# Save it
+write.csv(module_summary, "wgcna_results/module_summary.csv", row.names = FALSE)
+
+# View it
+print("=== MODULE SUMMARY (largest first) ===")
+print(module_summary)
+
+# Statistics
+cat("\n=== MODULE STATISTICS ===\n")
+cat("Total modules:", nrow(module_summary), "\n")
+cat("Module sizes - Min:", min(module_summary$GeneCount), "\n")
+cat("Module sizes - Max:", max(module_summary$GeneCount), "\n")
+cat("Module sizes - Mean:", round(mean(module_summary$GeneCount), 1), "\n")
+cat("Module sizes - Median:", median(module_summary$GeneCount), "\n")
+
+# Grey module
+grey_size <- module_summary[module_summary$Module == "grey", "GeneCount"]
+cat("\nGrey module (unassigned):", grey_size, "genes\n")
+cat("Percentage of total:", round(grey_size/sum(module_summary$GeneCount)*100, 1), "%\n")
+
+# Top 10 largest modules
+cat("\n=== TOP 10 LARGEST MODULES ===\n")
+print(head(module_summary, 10))
+
+# Plot module sizes
+ggplot(module_summary[module_summary$Module != "grey", ], 
+       aes(x = reorder(Module, -GeneCount), y = GeneCount)) +
+  geom_bar(stat = "identity", fill = "steelblue") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 90, hjust = 1, size = 8)) +
+  labs(title = "Module Sizes", x = "Module", y = "Number of Genes")
+```
+
+## Save the module tables
+
+```{r module-tables}
+# Scale eigengenes for better visualization
+eigengenes_scaled <- t(scale(t(module_eigengenes)))
+
+# Remove grey module if present
+grey_col <- grep("grey", rownames(eigengenes_scaled))
+if (length(grey_col) > 0) {
+  eigengenes_scaled <- eigengenes_scaled[-grey_col, ]
+}
+
+# Heatmap
+pheatmap(
+  eigengenes_scaled,
+  main = "Module Activity Across Clusters",
+  color = colorRampPalette(c("blue", "white", "red"))(100),
+  cluster_rows = TRUE,
+  cluster_cols = TRUE,
+  fontsize_row = 8,
+  fontsize_col = 6,
+  show_colnames = TRUE,
+  show_rownames = TRUE,
+  filename = "wgcna_results/module_cluster_heatmap.png",
+  width = 12,
+  height = 10
+)
+
+# Load module assignments
+module_assignments <- read.table("wgcna_results/module_assignments.tsv", header=TRUE, sep="\t")
+
+# Create a single data frame with all genes and their modules
+all_genes <- module_assignments[order(module_assignments$Module), ]
+
+# Add a column for module size (useful for reference)
+module_sizes <- table(module_assignments$Module)
+all_genes$ModuleSize <- module_sizes[all_genes$Module]
+
+# Create Excel workbook
+wb <- createWorkbook()
+
+# Sheet 1: All genes
+addWorksheet(wb, "All_Genes")
+writeData(wb, "All_Genes", all_genes)
+
+# Sheet 2: Module summary
+module_summary <- as.data.frame(table(module_assignments$Module))
+colnames(module_summary) <- c("Module", "GeneCount")
+module_summary <- module_summary[order(-module_summary$GeneCount), ]
+addWorksheet(wb, "Module_Summary")
+writeData(wb, "Module_Summary", module_summary)
+
+# Save
+saveWorkbook(wb, "wgcna_results/all_modules.xlsx", overwrite = TRUE)
+cat("\nSaved: wgcna_results/all_modules.xlsx\n")
+```
+
+## Module heatmap
+
+Activity of each module (rows) in each cluster (columns). Cluster names have the same colours as in the atlas UMAP.
+
+```{r heatmap-data}
+# Load data
+module_eigengenes <- read.csv("wgcna_results/module_eigengenes.csv", row.names=1)
+
+# Prepare data
+eigengenes_t <- t(module_eigengenes)
+
+# REMOVE GREY MODULE
+grey_rows <- grep("grey", rownames(eigengenes_t), ignore.case = TRUE)
+if (length(grey_rows) > 0) {
+  eigengenes_t <- eigengenes_t[-grey_rows, ]
+  cat("Removed grey module\n")
+}
+
+# Scale
+eigengenes_scaled <- t(scale(t(eigengenes_t)))
+
+# Convert to long format
+eigengenes_melt <- reshape2::melt(as.matrix(eigengenes_scaled))
+colnames(eigengenes_melt) <- c("Module", "Cluster", "Value")
+
+# Range of the scaled values
+min_val <- min(eigengenes_melt$Value, na.rm = TRUE)
+max_val <- max(eigengenes_melt$Value, na.rm = TRUE)
+cat("Range:", round(min_val, 2), "to", round(max_val, 2), "\n")
+```
+
+Order, names and colours of the clusters, and order of the modules:
+
+```{r heatmap-order}
+my_cluster_order <- c(
+  # Secretory
+  23, 25, 36, 30, 38, 26, 39,
+  # Shell Field
+  17, 32,
+  # Neuronal
+  0, 14, 33, 37, 22,
+  # Muscular
+  7, 19, 27, 6, 10,
+  # Velum
+  18, 2, 8, 13,
+  # Foregut
+  3, 12,
+  # Midgut/Hindgut
+  15, 24, 28, 29, 31,
+  # Haemocytes
+  21,
+  # Excretory
+  35,
+  # Ciliary bands
+  1, 20,
+  # Pigment
+  16,
+  # Uncharacterized/Undifferentiated
+  4, 5, 9, 11, 34, 40
+)
+
+cluster_names <- c(
+  
+  # Secretory
+  "23" = "23 - Secretory avil-1",
+  "25" = "25 - Secretory avil-2",
+  "30" = "30 - Secretory avil-3",
+  "36" = "36 - Secretory avil-4",
+  
+  "26" = "26 - Secretory wapdc-1",
+  "38" = "38 - Secretory wapdc-2",
+  "39" = "39 - Secretory wapdc-3",
+
+  # Shell Field
+  "17" = "17 - Shell Field-1",
+  "32" = "32 - Shell Field-2",
+  
+  # Neuronal
+  "0"  = "0 - Neuronal-1",
+  "14" = "14 - Neuronal-2",
+  "22" = "22 - Neuronal-3",
+  "33" = "33 - Neuronal-4",
+  "37" = "37 - Neuronal-5",
+  
+  # Muscular
+  "6"  = "6 - Muscular-1",
+  "7"  = "7 - Muscular-2",
+  "10" = "10 - Muscular-3",
+  "19" = "19 - Muscular-4",
+  "27" = "27 - Muscular-5",
+  
+  # Velum
+  "2"  = "2 - Velum-1",
+  "8"  = "8 - Velum-2",
+  "13" = "13 - Velum-3",
+  "18" = "18 - Velum-4",
+  
+  # Foregut
+  "3"  = "3 - Foregut-1",
+  "12" = "12 - Foregut-2",
+  
+  # Midgut/Hindgut
+  "15" = "15 - Midgut/Hindgut-1",
+  "24" = "24 - Midgut/Hindgut-2",
+  "28" = "28 - Midgut/Hindgut-3",
+  "29" = "29 - Midgut/Hindgut-4",
+  "31" = "31 - Midgut/Hindgut-5",
+  
+  # Ciliary bands
+  "1"  = "1 - Ciliary bands-1",
+  "20" = "20 - Ciliary bands-2",
+  
+  #Pigment
+  
+  "16" = "16 - Pigment cells",
+  
+  # Haemocytes
+  "21" = "21 - Haemocytes",
+  
+  #Excretory
+  "35" = "35 - Excretory",
+  
+  # Uncharacterized/Undifferentiated
+  "4"  = "4 - Undifferentiated-1",
+  "5"  = "5 - Undifferentiated-2",
+  "9"  = "9 - Undifferentiated-3",
+  "11" = "11 - Uncharacterized-1",
+  "34" = "34 - Uncharacterized-2",
+  "40" = "40 - Uncharacterized-3"
+)
+
+# Apply renaming to data
+eigengenes_melt$Cluster_renamed <- cluster_names[as.character(eigengenes_melt$Cluster)]
+eigengenes_melt$Cluster_renamed[is.na(eigengenes_melt$Cluster_renamed)] <- 
+  eigengenes_melt$Cluster[is.na(eigengenes_melt$Cluster_renamed)]
+
+# Update order with renamed values
+my_cluster_order_renamed <- cluster_names[as.character(my_cluster_order)]
+my_cluster_order_renamed[is.na(my_cluster_order_renamed)] <- 
+  my_cluster_order[is.na(my_cluster_order_renamed)]
+
+# Colors for each cluster (same scheme as the atlas UMAP)
+cluster_colors <- c(
+  # Neuronal 
+  "0"  = "#117df7", "14" = "#115ed4", "22" = "#113df7", "33" = "#4d54ff", "37" = "#115df7",
+  
+  # Muscular 
+  "6"  = "#FFEE1E", "7"  = "#FFF176", "10" = "#F4E03F", "19" = "#FFEB3B", "27" = "#Fada3B",
+  
+  # Velum
+  "2"  = "#FF8C00", "8"  = "#FFA500", "13" = "#EDA100","18" = "#ffa25e",
+  
+  # Foregut 
+  "3"  = "#d63648", "12" = "#e31414",
+  
+  # Midgut/Hindgut
+  "15" = "#7B1FA2", "24" = "#9C27B0", "28" = "#BA68C8", "29" = "#AB47BC", "31" = "#CE93D8",
+  
+  # Ciliary bands
+  "1"  = "#a7bd73","20" = "#aeb85c",
+  
+  #pigment
+  "16" = "#73551a", 
+  
+  # Secretory
+  "23" = "#f2b8d4", "25" = "#FFCCE5", "30" = "#ffc9f3", "36" = "#fcc2e9", 
+  "26" = "#c4588e", "38" = "#d1458b", "39" = "#db6ea3",
+  
+  # Shell Field 
+  "17" = "#7ae3fa", "32" = "#82d4f7",
+  
+  # Haemocytes
+  "21" = "#2ac114", 
+  
+  #Excretory
+  "35" = "#caed74",
+  
+  # Uncharacterized/Undifferentiated 
+  "4"  = "gray60", "5"  = "gray60", "9"  = "gray60",
+  "11" = "gray20", "34" = "gray20", "40" = "gray20"
+)
+
+# Get color for each cluster in the ORDERED sequence
+# The x-axis labels are in the order of my_cluster_order_renamed
+# So we need colors in the same order
+cluster_color_values <- cluster_colors[as.character(my_cluster_order)]
+
+my_module_order <- c(
+  "MEdarkolivegreen","MEpaleturquoise", "MElightyellow",  "MEcyan",
+  "MEmagenta","MEroyalblue",
+  "MEred", "MEsaddlebrown", "MEpurple", 
+  "MEgreenyellow", "MEwhite", "MElightcyan", "MEskyblue", 
+  "MEplum1", "MEdarkorange", "MEsteelblue", "MEmidnightblue", "MEsalmon", "MEorange",
+  "MEskyblue3", "MEviolet", "MElightgreen", "MEbrown", "MEtan", "MEsienna3", "MEdarkmagenta",
+  "MEgreen", "MEdarkgreen", "MEdarkred",
+  "MEyellowgreen",   
+  "MEpink",
+  "MEblack", 
+  "MEdarkturquoise",
+  "MEyellow",
+  "MEturquoise", "MEblue",
+  "MEgrey60",
+  "MEdarkgrey"
+)
+
+eigengenes_melt$Cluster_ordered <- factor(
+  eigengenes_melt$Cluster_renamed,
+  levels = my_cluster_order_renamed
+)
+
+eigengenes_melt$Module_ordered <- factor(
+  eigengenes_melt$Module,
+  levels = my_module_order
+)
+```
+
+```{r module-heatmap, fig.width=8, fig.height=10, out.width="80%"}
+module_heatmap <- ggplot(eigengenes_melt, aes(x = Cluster_ordered, y = Module_ordered, fill = Value)) +
+  geom_tile() +
+  scale_fill_gradientn(
+    colors = c("white", "white", "#FFFF00", "#FF0000", "#800080"),
+    values = scales::rescale(c(min_val, 0, max_val * 0.2, max_val * 0.5, max_val)),
+    name = "Activity",
+    na.value = "grey90"
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(angle = 90, hjust = 1, vjust = 0.5, size = 12,
+                               color = cluster_color_values),
+    axis.text.y = element_text(size = 8),
+    axis.title = element_blank(),
+    panel.grid = element_blank(),
+    legend.position = "right",
+    legend.key.width = unit(0.8, "cm"),
+    legend.key.height = unit(2, "cm")
+  ) +
+  labs(title = "")
+
+# Save
+ggsave("figures/wgcna_module_heatmap.png", module_heatmap,
+       width = 8, height = 10, dpi = 600)
+
+module_heatmap
+```
